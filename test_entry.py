@@ -3,7 +3,7 @@
 Headless-прогон через fake_kivy. Все 750 комбинаций раса×класс,
 валидация имён, повторный new_game, бой насквозь, легаси-сейв.
 """
-import os, sys, tempfile
+import ast, os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fake_kivy
 fake_kivy.install()
@@ -40,6 +40,17 @@ def tap(app, action, arg=None):
 
 def screen(app):
     return app.screen
+
+# App API assignments must not shadow lifecycle methods or paths.
+reserved = {"run", "on_start", "on_stop", "on_pause", "on_resume", "build",
+            "title", "config", "icon", "user_data_dir", "app_dir"}
+tree = ast.parse(open(ui_kivy.__file__, encoding="utf-8").read())
+echo = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "EchoApp")
+assigned = {a.attr for n in ast.walk(echo) if isinstance(n, ast.Assign)
+            for t in n.targets for a in ast.walk(t)
+            if isinstance(a, ast.Attribute) and isinstance(a.value, ast.Name) and a.value.id == "self"}
+check("EchoApp не затеняет App API", not (reserved & assigned), str(sorted(reserved & assigned)))
+check("App.run остаётся вызываемым", callable(boot().run))
 
 # --- 1. Полный цикл создания: все 15 рас × 50 классов ---
 races = [r[0] for r in data_content.RACES]
