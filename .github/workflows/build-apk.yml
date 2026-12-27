@@ -30,23 +30,39 @@ jobs:
           path: |
             ~/.buildozer
             ~/.cache/pip
-          key: bdz-${{ hashFiles('buildozer.spec') }}
+          key: bdz-${{ hashFiles('buildozer.spec') }}-v2
 
       - name: Install buildozer
         run: |
           python -m pip install --upgrade pip wheel setuptools
           pip install buildozer cython==0.29.33
 
-      - name: Preinstall build-tools (buildozer #2067 workaround)
+      - name: Prepare SDK (two-pass, buildozer #2067 workaround)
         run: |
           SDK=$HOME/.buildozer/android/platform/android-sdk
-          mkdir -p "$SDK"
-          SM="$(command -v sdkmanager || echo "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
-          yes | "$SM" --sdk_root="$SDK" "build-tools;38.0.0-rc2" || \
-            yes | "$SM" --sdk_root="$SDK" "build-tools;37.0.0"
-          if [ -d "$SDK/build-tools/38.0.0-rc2" ]; then SRC=38.0.0-rc2; else SRC=37.0.0; fi
-          ln -sfn "$SDK/build-tools/$SRC" "$SDK/build-tools/38.0.0rc2"
-          ls -la "$SDK/build-tools/"
+          rm -rf "$SDK"
+          buildozer android debug || echo "Ожидаемо: SDK скачан, buildozer упал на баге #2067"
+          if [ ! -x "$SDK/tools/bin/sdkmanager" ]; then
+            echo "sdkmanager не появился — второй прогон"
+            buildozer android debug || true
+          fi
+          SM="$SDK/tools/bin/sdkmanager"
+          SRC=""
+          if [ -x "$SM" ]; then
+            if yes | "$SM" --sdk_root="$SDK" "build-tools;38.0.0-rc2"; then
+              SRC=38.0.0-rc2
+            else
+              yes | "$SM" --sdk_root="$SDK" "build-tools;37.0.0" && SRC=37.0.0
+            fi
+          fi
+          mkdir -p "$SDK/build-tools"
+          if [ -n "$SRC" ] && [ -d "$SDK/build-tools/$SRC" ]; then
+            ln -sfn "$SDK/build-tools/$SRC" "$SDK/build-tools/38.0.0rc2"
+            echo "Симлинк создан: 38.0.0rc2 -> $SRC"
+          else
+            echo "ВНИМАНИЕ: build-tools не установлены"
+          fi
+          ls -la "$SDK/build-tools/" || true
 
       - name: Prepare assets
         run: |
@@ -54,7 +70,7 @@ jobs:
           if [ -f echo_sprites_v1.zip ]; then unzip -q echo_sprites_v1.zip -d assets/; fi
           ls assets | head -5 || true
 
-      - name: Build APK (one retry for SDK licenses)
+      - name: Build APK
         run: |
           buildozer android debug || (echo "Повтор: первый прогон мог упасть на лицензиях SDK" && sleep 5 && buildozer android debug)
           ls -la bin || true
