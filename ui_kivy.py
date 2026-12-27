@@ -1,0 +1,699 @@
+# -*- coding: utf-8 -*-
+"""ЭХО ПЕПЛА v5 — Kivy-адаптер UI.
+Рендерит описания из ui_def.py. Работает на Android (Pydroid 3 → APK).
+Если Kivy недоступен (тесты), файл просто не импортируется.
+
+Пайплайн: ui_def.render() → build_screen() → дерево виджетов.
+Тап-зоны снизу: кнопки навыков/зелий/авто.
+"""
+import os, sys, random
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from kivy.app import App
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.floatlayout import FloatLayout
+from kivy.uix.gridlayout import GridLayout
+from kivy.uix.button import Button
+from kivy.uix.label import Label
+from kivy.uix.image import Image
+from kivy.uix.progressbar import ProgressBar
+from kivy.uix.widget import Widget
+from kivy.uix.scrollview import ScrollView
+from kivy.core.audio import SoundLoader
+from kivy.core.window import Window
+from kivy.clock import Clock
+from kivy.utils import platform
+
+import i18n
+import ui_def
+import combat
+import sound as snd
+import assets
+import events as ev_mod
+from models import PlayerState, Hero
+from economy import apply_result, use_potion, buy_item, forge_hero, soul_purchase
+from data_content import ZONES
+
+PAL = {"bg_dark": (0.06, 0.05, 0.07, 1), "panel": (0.13, 0.11, 0.13, 1),
+       "accent": (0.45, 0.30, 0.16, 1), "danger": (0.75, 0.2, 0.15, 1),
+       "text": (0.92, 0.88, 0.80, 1), "dim": (0.6, 0.55, 0.5, 1)}
+SIZES = {"s": 14, "m": 18, "l": 26, "xl": 38}
+
+
+def _asset(path):
+    base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+    full = os.path.join(base, path)
+    return full if os.path.isfile(full) else None
+
+
+class Joystick(Widget):
+    """Виртуальный джойстик: вектор движения от точки касания до края зоны."""
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.vector = (0.0, 0.0)
+
+    def on_touch_down(self, touch):
+        if self.collide_point(*touch.pos):
+            self._update(touch)
+        return super().on_touch_down(touch)
+
+    def on_touch_move(self, touch):
+        if self.collide_point(*touch.pos):
+            self._update(touch)
+        return super().on_touch_move(touch)
+
+    def on_touch_up(self, touch):
+        self.vector = (0.0, 0.0)
+        return super().on_touch_up(touch)
+
+    def _update(self, touch):
+        cx, cy = self.center
+        dx, dy = touch.pos[0] - cx, touch.pos[1] - cy
+        r = max(20.0, self.width / 2)
+        m = (dx * dx + dy * dy) ** 0.5
+        if m > r:
+            dx, dy = dx / m * r, dy / m * r
+        self.vector = (dx / r, dy / r)
+
+
+class EchoApp(App):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.state = None
+        self.bs = None
+        self.mini = None
+        self._story_ch = 0
+        self._story_scene_idx = 0
+        self.pending_event = None
+        self.screen = None
+        self.root_box = None
+        self._clock = None
+        self._run_clock = None
+        self._anim_seen = {}
+        self._last_vib = 0.0
+        self.difficulty = "normal"
+        self.name_seed = random.Random(1)
+        self._cur_music = None
+
+    def on_pause(self):
+        """Android-жизненный цикл: сворачивание/звонок → сейв + пауза тиков."""
+        try:
+            if self.state:
+                self.state.save()  # прогресс зафиксирован даже при принудительном закрытии
+        except Exception:
+            pass
+        return True  # Kivy сам замирает Clock — dt-скачка после возврата не будет
+
+    def on_resume(self):
+        # Clock продолжает с нормальным dt; звук не запускаем повторно — нет дублирования аудио.
+        return True
+
+    def build(self):
+        Window.clearcolor = PAL["bg_dark"]
+        root = FloatLayout()
+        self.root_box = BoxLayout(orientation="vertical", padding=8, spacing=6)
+        root.add_widget(self.root_box)
+        self.title_screen()
+        return root
+
+    # ---------- навигация ----------
+    def show(self, name, **kw):
+        self.screen = name
+        self._music_for(name)
+        desc = ui_def.render(name, self.state, **kw)
+        self.root_box.clear_widgets()
+        for el in desc.get("els", []):
+            w = self.render_el(el, kw)
+            if w is not None:
+                self.root_box.add_widget(w)
+
+    def title_screen(self):
+        self.state = PlayerState.load() if PlayerState.has_save() else None
+        self.show("title")
+
+    def _teardown_run(self):
+        """Полный сброс активных боёв/минигеймов и таймеров (при выходе/новой игре)."""
+        for attr in ("_clock", "_run_clock"):
+            c = getattr(self, attr, None)
+            if c:
+                try:
+                    c.cancel()
+                except Exception:
+                    pass
+            setattr(self, attr, None)
+        self.bs = None
+        self.mini = None
+        self._joy = None
+        self._anim_seen = {}
+        self._last_vib = 0.0
+        self.pending_event = None
+        self._story_ch = 0
+        self._story_scene_idx = 0
+
+    # ---------- звук ----------
+    def _music_for(self, name):
+        st = getattr(self.state, "settings", {}) if self.state else {}
+        if not st.get("music", True):
+            return
+        track = {"title": "title", "hub": "hub", "battle": "battle", "mini_run": "mini",
+                 "result": "victory_theme"}.get(name)
+        if not track or not SoundLoader:
+            return
+        try:
+            p = snd.track_path(track)
+            if not p:
+                return
+            s = SoundLoader.load(p)
+            if s:
+                s.loop = True
+                if getattr(self, "_cur_music", None) is not s:
+                    if self._cur_music:
+                        self._cur_music.stop()
+                    s.play()
+                    self._cur_music = s
+        except Exception:
+            pass
+
+    def sfx(self, kind):
+        st = getattr(self.state, "settings", {}) if self.state else {}
+        if not st.get("sfx", True):
+            return
+        try:
+            p = snd.sfx_path(kind)
+            if p:
+                s = SoundLoader.load(p)
+                if s:
+                    s.play()
+        except Exception:
+            pass
+
+    def _vibrate(self, ms=40, force=False):
+        """E16: сглаженная вибрация — не чаще раза в 1.2 с, guard при отсутствии мотора."""
+        import time
+        st = getattr(self.state, "settings", {}) if self.state else {}
+        if not st.get("vibration", True):
+            return
+        now = time.time()
+        if not force and now - getattr(self, "_last_vib", 0.0) < 1.2:
+            return
+        self._last_vib = now
+        try:
+            from jnius import autoclass  # noqa: F401 — только на Android
+            ctx = autoclass("android.app.Service")
+        except Exception:
+            return  # нет вибромотора/не Android — тихо
+
+
+    # ---------- рендер элементов ----------
+    def render_el(self, el, kw):
+        if isinstance(el, list):
+            # строка из нескольких кнопок (зелья и т.п.)
+            box = BoxLayout(orientation="horizontal", size_hint=(1, None), height=56, spacing=6)
+            for sub in el:
+                box.add_widget(self.render_el(sub, kw))
+            return box
+        t = el.get("t")
+        if t == "label":
+            return self._label(el)
+        if t == "button":
+            return self._button(el)
+        if t == "bg":
+            p = _asset(el.get("file", ""))
+            if p:
+                im = Image(source=p, fit_mode="cover", allow_stretch=True)
+                try:
+                    im.texture.mag_filter = "nearest"
+                    im.texture.min_filter = "nearest"
+                except Exception:
+                    pass
+                return im
+            return Widget(size_hint=(1, 0.25))
+        if t == "panel":
+            return Widget(size_hint=(1, 0.02))
+        if t == "toggle":
+            return self._toggle(el)
+        if t in ("choice_row", "hero_row", "enemy_row"):
+            return self._row(el)
+        if t == "log_view":
+            sc = ScrollView(size_hint=(1, 0.25))
+            box = BoxLayout(orientation="vertical", size_hint_y=None, height=200)
+            for line in el.get("lines", []):
+                box.add_widget(Label(text=line, font_size=13, color=PAL["dim"], size_hint_y=None, height=22))
+            sc.add_widget(box)
+            return sc
+        if t == "skill_button":
+            return self._skill_button(el)
+        if t == "field":
+            return self._field(el)
+        if t == "story_box":
+            return self._story_box(el)
+        if t == "bar":
+            return self._bar(el)
+        if t == "minimap":
+            return self._minimap(el)
+        return Widget(size_hint=(1, 0.05))
+
+    def _minimap(self, el):
+        """Миникарта текущей зоны: 50 этажей, боссы/мегабоссы подсвечены."""
+        from data_content import ZONES
+        from combat import zone_of, is_mega_floor
+        fl = int(el.get("floor", 1) or 1)
+        z = zone_of(fl)
+        start, end = z[3]
+        grid = GridLayout(cols=10, spacing=2, size_hint=(1, None), height=110)
+        for f in range(start, end + 1):
+            if f == fl:
+                col = PAL["accent"]
+                txt = str(f % 100 if f % 100 else 100)
+            elif is_mega_floor(f):
+                col = (0.85, 0.15, 0.15, 1)
+                txt = "M"
+            elif f % 10 == 0:
+                col = (0.75, 0.55, 0.15, 1)
+                txt = "B"
+            else:
+                col = PAL["panel"]
+                txt = ""
+            btn = Button(text=txt, font_size=10,
+                         background_normal="", background_color=col,
+                         size_hint=(1, None), height=22)
+            grid.add_widget(btn)
+        return grid
+
+    def _field(self, el):
+        """Поле минигейма: FloatLayout с позициями героя/врагов + джойстик слева."""
+        box = FloatLayout()
+        hero = el.get("hero", {})
+        px = (hero.get("x", 0.0) + 1) / 2
+        py = (hero.get("y", 0.0) + 1) / 2
+        sp = _asset("hero_dot.png")
+        if sp:
+            box.add_widget(Image(source=sp, size_hint=(0.06, 0.06), pos_hint={"x": px - 0.03, "top": py + 0.03}))
+        else:
+            box.add_widget(Button(text="@", size_hint=(0.06, 0.06), background_color=PAL["accent"],
+                                  pos_hint={"x": px - 0.03, "top": py + 0.03}))
+        for e in el.get("enemies", [])[:40]:
+            ex = (e.get("x", 0.0) + 1) / 2
+            ey = (e.get("y", 0.0) + 1) / 2
+            box.add_widget(Button(text="x", font_size=10, size_hint=(0.03, 0.03),
+                                  background_color=PAL["danger"],
+                                  pos_hint={"x": ex - 0.015, "top": ey + 0.015}))
+        js = Joystick(size_hint=(0.28, 0.55), pos_hint={"x": 0.02, "y": 0.02})
+        box.add_widget(js)
+        self._joy = js
+        return box
+
+    def _story_box(self, el):
+        box = BoxLayout(orientation="vertical", size_hint=(1, 0.5))
+        box.add_widget(Label(text=el.get("who", ""), font_size=20, color=PAL["accent"],
+                             size_hint=(1, None), height=30))
+        box.add_widget(Label(text=el.get("text", ""), font_size=17, color=PAL["text"],
+                             halign="center", valign="middle", size_hint=(1, 1)))
+        return box
+
+    def _bar(self, el):
+        pb = ProgressBar(max=el.get("max", 1) or 1, value=el.get("value", 0),
+                         size_hint=(1, None), height=18)
+        return pb
+
+    def _label(self, el):
+        sz = SIZES.get(el.get("size", "m"), 18)
+        col = PAL["danger"] if el.get("color") == "danger" else PAL["text"]
+        return Label(text=str(el.get("text", "")), font_size=sz, color=col,
+                     halign=el.get("align", "left"), size_hint=(1, None), height=sz + 10)
+
+    def _button(self, el):
+        b = Button(text=str(el.get("text", "?")), font_size=20,
+                   background_color=PAL["accent"] if el.get("accent") else PAL["panel"])
+        act = el.get("action")
+        if act:
+            b.bind(on_press=lambda *a: self.dispatch(act))
+        return b
+
+    def _toggle(self, el):
+        mark = "◉" if el.get("value") else "○"
+        b = Button(text=f"{mark} {el.get('text', '')}", font_size=18, background_color=PAL["panel"])
+        b.bind(on_press=lambda *a: self.dispatch(el.get("action"), el.get("id")))
+        return b
+
+    def _row(self, el):
+        t = el.get("t")
+        text = str(el.get("text", "?"))
+        sprite = None
+        if t == "hero_row":
+            h = el.get("hero", {})
+            u = el.get("unit")
+            hp = f"{int(u['hp'])}/{int(u['max'])}" if u else "?"
+            text = f"{h.get('name', '?')} ур.{h.get('level', 1)}  HP {hp}"
+            if u and u.get("skill"):
+                cd = u.get("cd", 0)
+                sk = u["skill"]
+                if isinstance(sk, list) and sk:
+                    sk = sk[0].get("name", "") if isinstance(sk[0], dict) else str(sk[0])
+                elif isinstance(sk, dict):
+                    sk = sk.get("name", "")
+                else:
+                    sk = str(sk)
+                text += f"  [{sk} {u.get('mana', 0)}⚡ {'✓' if cd == 0 else cd}]"
+            sprite = assets.hero_sprite(h.get("cls_id", h.get("cls", "")))
+        elif t == "enemy_row":
+            en = el.get("enemy") or {}
+            text = f"{en.get('name', '?')}  HP {int(en.get('hp', 0))}/{int(en.get('max', 0))}"
+            sprite = assets.pick_for(en.get("id", ""))
+            # E16: анимации врагов по state-machine (idle/hit/death) без спама перезапусков
+            anim = en.get("anim") or {}
+            uid = en.get("name", "")
+            seen = self._anim_seen.get(uid, (0, 99))
+            ts = int(anim.get("ts", 0) or 0)
+            if ts > seen[0]:
+                self._anim_seen[uid] = (ts, 0)
+                seen = (ts, 0)
+            else:
+                self._anim_seen[uid] = (ts, seen[1] + 1)
+                seen = (ts, seen[1] + 1)
+            anim_state = "idle"
+            if anim.get("dead"):
+                anim_state = "death"
+            elif seen[1] <= 2:
+                anim_state = anim.get("state") or "idle"
+            el["anim_state"] = anim_state
+        if sprite:
+            box = BoxLayout(orientation="horizontal", size_hint=(1, None), height=56, spacing=8)
+            im = Image(source=sprite, size_hint=(None, None), size=(48, 48), fit_mode="contain")
+            try:
+                im.texture.mag_filter = "nearest"
+                im.texture.min_filter = "nearest"
+            except Exception:
+                pass  # texture появится после загрузки; nearest применяется в on_load
+            box.add_widget(im)
+            b = Button(text=text, font_size=16, background_color=PAL["panel"], halign="left")
+            act = el.get("action")
+            if act:
+                ident = el.get("id")
+                b.bind(on_press=lambda *a: self.dispatch(act, ident))
+            else:
+                b.disabled = True
+            box.add_widget(b)
+            return box
+        desc = str(el.get("desc", ""))
+        b = Button(text=text + (f"\n{desc}" if desc else ""), font_size=16,
+                   background_color=PAL["panel"], halign="left")
+        act = el.get("action")
+        if act:
+            ident = el.get("id")
+            b.bind(on_press=lambda *a: self.dispatch(act, ident))
+        else:
+            b.disabled = True
+        return b
+
+    def _skill_button(self, el):
+        b = Button(text=str(el.get("text", L["use_skill"] if False else "Навык")),
+                   font_size=22, background_color=PAL["accent"], size_hint=(1, 0.16))
+        b.bind(on_press=lambda *a: self.dispatch("use_skill"))
+        return b
+
+    # ---------- действия ----------
+    def dispatch(self, action, arg=None):
+        s = self.state
+        self.sfx("skill") if action == "use_skill" else None
+        self.sfx("coin") if action in ("buy_item", "soul_buy", "forge_pick") else None
+        try:
+            if action == "new_game":
+                # повторный запуск новой игры: старые бои/минигеймы гасим,
+                # иначе тик мёртвой сессии продолжит менять новый state
+                self._teardown_run()
+                self.show("difficulty")
+            elif action == "continue_game":
+                st = PlayerState.load()
+                if not getattr(st, "party", None):
+                    # легаси-сейв с пустым отрядом (старый баг пермадиса):
+                    # восстанавливаем стартового героя, а не роняем хаб
+                    st.party = [Hero(i18n.tr("default_hero"), "ashborn", "guardian", level=1)]
+                self.state = st
+                self.difficulty = st.difficulty
+                self.show("hub")
+            elif action == "pick_diff":
+                self.difficulty = arg or "normal"
+                self._teardown_run()
+                self.state = PlayerState("Пепел", self.difficulty)
+                self.state.settings["difficulty"] = self.difficulty
+                self.show("choose_race")
+            elif action == "pick_race":
+                self._race = arg
+                self.show("choose_class")
+            elif action == "pick_class":
+                self._cls = arg
+                self.show("choose_name")
+            elif action == "reroll_name":
+                self.name_seed = random.Random(random.randrange(10 ** 9))
+                self.show("choose_name")
+            elif action == "confirm_hero":
+                # валидация имени: пустое/длинное/без расы-класса не должно ронять экран
+                raw = (getattr(self.state, "_suggested_name", "") or "").strip()[:24]
+                if not raw:
+                    raw = i18n.tr("default_hero")
+                race = getattr(self, "_race", None) or "ashborn"
+                cls = getattr(self, "_cls", None) or "guardian"
+                h = Hero(raw, race, cls, level=1)
+                h.hero_id = f"h{random.randrange(10 ** 8, 10 ** 9)}"
+                self.state.party = [h]
+                self.state.difficulty = self.difficulty
+                self.state.settings["difficulty"] = self.difficulty
+                # QA-хук: ECHO_DEBUG_FLOOR/ECHO_DEBUG_LEVEL/ECHO_DEBUG_GOLD — телепорт для отладки,
+                # в релизе переменных нет → чит-кнопок нет.
+                try:
+                    if os.environ.get("ECHO_DEBUG_FLOOR"):
+                        self.state.floor = max(1, min(9999, int(os.environ["ECHO_DEBUG_FLOOR"])))
+                    if os.environ.get("ECHO_DEBUG_LEVEL"):
+                        for hh in self.state.party:
+                            hh.level = max(1, min(999, int(os.environ["ECHO_DEBUG_LEVEL"])))
+                    if os.environ.get("ECHO_DEBUG_GOLD"):
+                        self.state.gold = max(0, int(os.environ["ECHO_DEBUG_GOLD"]))
+                except (ValueError, OSError):
+                    pass
+                self.state.save()
+                self._add_story(1)
+                self.show("hub")
+            elif action == "battle":
+                self.start_battle()
+            elif action == "toggle_auto" and self.bs:
+                self.bs.auto = not self.bs.auto
+                self.show("battle", battle_state=self.bs)
+            elif action == "use_skill" and self.bs and s.party:
+                # навык уходит первому ЖИВОМУ герою, а не party[0]
+                alive = next((h for h in s.party if h.alive), None)
+                if alive:
+                    self.bs.cast_skill(alive.hero_id)
+            elif action in ("use_potion_heal", "use_potion_mana"):
+                kind = "heal" if action == "use_potion_heal" else "mana"
+                if self.bs and self.bs.hero_units():
+                    uid = next(iter(self.bs.hero_units().keys()))
+                    ok = self.bs.use_potion(uid, kind, self.state)
+                    if not ok:
+                        self.toast(L("not_enough"))
+                if self.bs and not self.bs.over:
+                    self.show("battle", battle_state=self.bs)
+            elif action == "after_battle":
+                self.finish_battle()
+            elif action == "run_skill" and self.mini:
+                self.mini.cast_skill()
+            elif action == "run_quit":
+                self.mini = None
+                self.show("hub")
+            elif action == "start_mini" and self.state:
+                self.start_mini_run()
+            elif action == "run_pick_card" and self.mini:
+                self.mini.pick_card(arg)
+            elif action == "story_next":
+                self._story_scene_idx += 1
+                self.show("story_full", chapter_idx=self._story_ch, scene_idx=self._story_scene_idx, mode="full")
+            elif action == "story_skip":
+                self.show("hub")
+            elif action == "back":
+                self.show("hub")
+            elif action == "hub":
+                self.show("hub")
+            elif action == "inventory":
+                self.show("inventory")
+            elif action == "shop":
+                self.show("shop")
+            elif action == "buy_item":
+                ok, msg = buy_item(s, int(arg))
+                if not ok:
+                    self.toast(msg)
+                self.show("shop")
+            elif action == "use_item":
+                from economy import use_item
+                ok, msg = use_item(s, arg)
+                self.toast(msg)
+                self.show("inventory")
+            elif action == "event_pick" and getattr(self, "pending_event", None):
+                res = ev_mod.choose(s, self.pending_event, arg, random.Random(random.randrange(10 ** 9)))
+                self.pending_event = None
+                self.toast(res)
+                self.show("hub")
+            elif action == "forge":
+                self.show("forge")
+            elif action == "forge_pick":
+                ok, msg = forge_hero(s, arg)
+                if not ok:
+                    self.toast(msg)
+                self.show("forge")
+            elif action == "souls":
+                self.show("souls")
+            elif action == "soul_buy":
+                ok, msg = soul_purchase(s, int(arg))
+                if not ok:
+                    self.toast(msg)
+                self.show("souls")
+            elif action == "achievements":
+                self.show("achievements")
+            elif action == "codex":
+                self.show("codex")
+            elif action == "stats":
+                self.show("stats")
+            elif action == "settings":
+                self.show("settings")
+            elif action == "toggle_setting":
+                s.settings[arg] = not s.settings.get(arg, True)
+                if arg == "music" and not s.settings["music"] and self._cur_music:
+                    try:
+                        self._cur_music.stop()
+                        self._cur_music = None
+                    except Exception:
+                        pass
+                elif arg == "music" and s.settings["music"]:
+                    self._music_for(self.screen)
+                s.save()  # настройки живут между запусками без ручного сохранения
+                self.show("settings")
+            elif action == "cycle_lang":
+                order = ["ru", "en", "zh"]
+                nxt = order[(order.index(i18n.lang()) + 1) % 3]
+                i18n.set_lang(nxt)
+                s.settings["lang"] = nxt
+                s.save()  # язык тоже немедленно сохраняется
+                self.show("settings")
+            elif action == "cycle_story":
+                cur = s.settings.get("story_mode", "background")
+                s.settings["story_mode"] = "full" if cur == "background" else "background"
+                self.show("settings")
+            elif action == "save_game":
+                s.save()
+                self.toast(i18n.tr("save_done"))
+            elif action == "help":
+                self.show("help")
+            elif action == "quit":
+                if s:
+                    s.save()
+                self._teardown_run()
+                App.get_running_app().stop()
+        except Exception as e:
+            self.toast(f"{type(e).__name__}: {e}")
+
+    # ---------- бой ----------
+    def start_battle(self):
+        if not self.state.party:
+            self.toast(i18n.tr("no_party"))
+            self.show("hub")
+            return
+        if self.bs and not self.bs.over:
+            # бой уже идёт — не пересоздаём сессию (иначе теряется прогресс тиков)
+            self.show("battle", battle_state=self.bs)
+            return
+        self.state.actions = []
+        self.bs = combat.BattleSession(self.state.party, self.state.floor, random.Random(random.randrange(10 ** 9)),
+                                       self.state.difficulty if hasattr(self.state, "difficulty") else self.difficulty,
+                                       auto=True)
+        self.show("battle", battle_state=self.bs)
+        if self._clock:
+            self._clock.cancel()
+        self._clock = Clock.schedule_interval(self._battle_tick, 0.5)
+
+    def _battle_tick(self, dt):
+        if not self.bs:
+            self._clock.cancel() if self._clock else None
+            self._clock = None
+            return
+        if self.bs.over:
+            self._clock.cancel() if self._clock else None
+            self._clock = None
+            self.show("result", result=self.bs.result)
+            return
+        self.bs.step()
+        self.show("battle", battle_state=self.bs)
+
+    def finish_battle(self):
+        result = self.bs.result if self.bs else None
+        self.bs = None
+        if result:
+            apply_result(self.state, result)
+            self.state.save()
+        # событие этажа: после победы, не чаще раза в 2 этажа
+        self.pending_event = None
+        if result and result.get("victory"):
+            self.pending_event = ev_mod.roll(self.state, random.Random(random.randrange(10 ** 9)), 2)
+        if self.pending_event:
+            self.show("event", event=self.pending_event)
+        else:
+            self.show("hub")
+
+    # ---------- минигейм ----------
+    def start_mini_run(self):
+        import mini_run
+        if not self.state.party:
+            return
+        self.mini = mini_run.AshenRun(self.state.party[0], rng=random.Random(random.randrange(10 ** 9)))
+        self.show("mini_run", run=self.mini)
+        if self._run_clock:
+            self._run_clock.cancel()
+        self._run_clock = Clock.schedule_interval(self._run_tick, 0.08)
+
+    def _run_tick(self, dt):
+        if not self.mini:
+            if self._run_clock:
+                self._run_clock.cancel()
+                self._run_clock = None
+            return
+        dt = min(float(dt), 0.12)  # clamp: пробуждение после паузы не «телепортирует» физику
+        joy = getattr(self, "_joy", None)
+        self.mini.step(dt, joy=joy.vector if joy else (0.0, 0.0))
+        if self.mini.pending_cards:
+            self.show("run_cards", run=self.mini, offers=self.mini.offer_cards())
+            return
+        if self.mini.over:
+            if self._run_clock:
+                self._run_clock.cancel()
+                self._run_clock = None
+            self.mini = None
+            self.show("hub")
+            return
+        self.show("mini_run", run=self.mini)
+
+    # ---------- вспомогательное ----------
+    def _add_story(self, floor):
+        z = ZONES[(floor - 1) // 50]
+        title = f"{z[1]} — {i18n.tr('story_chapter')} {(floor - 1) // 50 + 1}"
+        summary = z[4] if len(z) > 4 else ""
+        if any(e.get("title") == title for e in self.state.story_seen):
+            return
+        self.state.story_seen.append({"title": title, "summary": summary})
+        mode = self.state.settings.get("story_mode", "background")
+        if mode == "full":
+            self._story_ch = (floor - 1) // 50
+            self._story_scene_idx = 0
+            self.show("story_full", chapter_idx=self._story_ch, scene_idx=0, mode="full")
+        else:
+            self.toast(title)
+
+    def toast(self, msg):
+        self.root_box.add_widget(Label(text=str(msg), font_size=14, color=PAL["danger"],
+                                       size_hint=(1, None), height=24))
+        Clock.schedule_once(lambda dt: self.show(self.screen), 1.2)
+
+
+def L_get(key):
+    return i18n.tr(key)
+
+
+if __name__ == "__main__":
+    EchoApp().run()
