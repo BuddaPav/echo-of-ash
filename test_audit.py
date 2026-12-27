@@ -63,6 +63,8 @@ check("мусор в сейве → дефолт", PlayerState.load() is not Non
 # невалидный UTF-8
 open(sp, "wb").write(b"\xff\xfe\x00broken")
 check("битый utf-8 в сейве → дефолт", PlayerState.load() is not None)
+os.remove(bp)
+check("битый сейв не предлагает продолжение", not PlayerState.has_save())
 # tmp-файл не остаётся после успешной записи
 ps.save()
 check("tmp-файл удалён после записи", not os.path.isfile(sp + ".tmp"))
@@ -75,6 +77,9 @@ ok = ps2.save()
 q2 = PlayerState.load()
 check("имя из эмодзи/пробелов переживает сейв", ok and q2 is not None)
 check("имя обрезается безопасно", len(h.name) == 100)  # в объекте допускается, сейв строкой
+check("hp_frac ограничен диапазоном", Hero.from_dict(dict(h.to_dict(), hp_frac=2)).hp_frac == 1.0)
+check("hp_frac NaN отклоняется", Hero.from_dict(dict(h.to_dict(), hp_frac=float("nan"))) is None)
+check("save_version записывается", ps.to_dict().get("save_version") == 1)
 
 # ===== Вектор 4: жизненный цикл =====
 app = boot_hero()

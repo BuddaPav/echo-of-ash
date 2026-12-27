@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """ЭХО ПЕПЛА v5 — модели: герой, отряд, враг, состояние игрока."""
-import os, json, random
+import os, json, random, math
 from data_content import (RACE_BY_ID, CLASS_BY_ID, BASE_STATS, BRANCH_STATS,
                           SKILL_TEMPLATES, KIND_BY_ID, ELITE_MODS, ZONES,
                           ZONE_BY_ID, MEGA_BOSSES, gen_hero_name, mini_boss_name,
@@ -167,13 +167,16 @@ class Hero:
         if not isinstance(d, dict):
             return None
         try:
+            hp_frac = float(d.get("hp_frac", 1.0) or 1.0)
+            if not math.isfinite(hp_frac):
+                return None
             lvl = max(1, min(999, int(d.get("level", 1) or 1)))
             h = cls(str(d.get("name", "Безымянный")), str(d.get("race", "ashborn")),
                     str(d.get("cls", "guardian_cls")), lvl,
                     max(0, int(d.get("xp", 0) or 0)), d.get("skill"),
                     max(0, int(d.get("w", 0) or 0)), max(0, int(d.get("a", 0) or 0)),
                     dict(d.get("souls") or {}), bool(d.get("alive", True)),
-                    float(d.get("hp_frac", 1.0) or 1.0), d.get("id") or f"h{random.randint(10**8, 10**9-1)}",
+                    max(0.0, min(1.0, hp_frac)), d.get("id") or f"h{random.randint(10**8, 10**9-1)}",
                     dict(d.get("equip") or {}))
             return h
         except Exception:
@@ -298,6 +301,7 @@ class PlayerState:
 
     def to_dict(self):
         return {"name": self.name, "diff": self.difficulty,
+                "save_version": 1,
                 "party": [h.to_dict() for h in self.party],
                 "gold": self.gold, "souls": self.souls, "floor": self.floor,
                 "battles_in_floor": self.battles_in_floor,
@@ -351,7 +355,17 @@ class PlayerState:
 
     @classmethod
     def has_save(cls):
-        return os.path.isfile(globals().get("SAVE_FILE") or save_path())
+        path = globals().get("SAVE_FILE") or save_path()
+        for candidate in (path, globals().get("SAVE_BACKUP") or path + ".bak"):
+            if not os.path.isfile(candidate):
+                continue
+            try:
+                with open(candidate, encoding="utf-8") as f:
+                    if cls.from_dict(json.load(f)) is not None:
+                        return True
+            except (OSError, ValueError, TypeError):
+                continue
+        return False
 
     def save(self, path=None):
         path = path or (globals().get("SAVE_FILE") or save_path())
