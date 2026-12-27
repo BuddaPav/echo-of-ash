@@ -16,12 +16,17 @@ jobs:
         with:
           python-version: "3.10"
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - name: System packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential ccache git zip unzip openjdk-17-jdk \
-            autoconf libtool pkg-config zlib1g-dev cmake libffi-dev libssl-dev \
+            build-essential ccache git zip unzip autoconf libtool pkg-config \
+            zlib1g-dev cmake libffi-dev libssl-dev \
             libncurses5-dev libncursesw5-dev libtinfo5
 
       - name: Cache NDK/SDK
@@ -35,41 +40,69 @@ jobs:
       - name: Install buildozer
         run: |
           python -m pip install --upgrade pip wheel setuptools
-          pip install buildozer cython==0.29.33
+          pip install buildozer cython==3.0.11
 
-      - name: Prepare SDK (two-pass, buildozer #2067 + platform fix)
+      - name: Patch buildozer.spec (kivy 2.3.2 + p4a develop)
         run: |
-          SDK=$HOME/.buildozer/android/platform/android-sdk
-          rm -rf "$SDK"
-          buildozer android debug || echo "Ожидаемо: SDK скачан, buildozer упал на баге #2067"
-          SM="$SDK/tools/bin/sdkmanager"
-          if [ ! -x "$SM" ]; then
-            echo "sdkmanager не появился — второй прогон"
-            buildozer android debug || true
-          fi
-          SM="$SDK/tools/bin/sdkmanager"
-          mkdir -p "$SDK/licenses"
-          printf '8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n' > "$SDK/licenses/android-sdk-license"
-          echo "== Файлы лицензий записаны =="
-          if [ -x "$SM" ]; then
-            yes | "$SM" --sdk_root="$SDK" "platform-tools" "platforms;android-31" || true
-            SRC=""
-            if yes | "$SM" --sdk_root="$SDK" "build-tools;38.0.0-rc2"; then
-              SRC=38.0.0-rc2
-            else
-              yes | "$SM" --sdk_root="$SDK" "build-tools;37.0.0" && SRC=37.0.0
-            fi
+          sed -i -E 's/kivy==[0-9][0-9.]*/kivy==2.3.2/g' buildozer.spec
+          if grep -qE "^p4a\.branch" buildozer.spec; then
+            sed -i -E 's|^p4a\.branch[[:space:]]*=.*|p4a.branch = develop|' buildozer.spec
           else
-            echo "ВНИМАНИЕ: sdkmanager не найден — сборка может упасть"
+            sed -i '/^requirements = /a p4a.branch = develop' buildozer.spec
           fi
-          mkdir -p "$SDK/build-tools"
-          if [ -n "$SRC" ] && [ -d "$SDK/build-tools/$SRC" ]; then
-            ln -sfn "$SDK/build-tools/$SRC" "$SDK/build-tools/38.0.0rc2"
-            echo "Симлинк: 38.0.0rc2 -> $SRC"
+          echo "== requirements после правки =="
+          grep -nE "^requirements" buildozer.spec || true
+          echo "== p4a.branch после правки =="
+          grep -nE "^p4a\.branch" buildozer.spec || true
+          grep -q "kivy==2.3.2" buildozer.spec || { echo "ОШИБКА: kivy==2.3.2 не найден в buildozer.spec"; exit 1; }
+          grep -qE "^p4a\.branch[[:space:]]*=[[:space:]]*develop" buildozer.spec || { echo "ОШИБКА: p4a.branch = develop не установлен"; exit 1; }
+          echo "Патч spec применён корректно"
+
+      - name: Prepare SDK (two-pass workaround, buildozer #2067)
+        run: |
+          SDK="$HOME/.buildozer/android/platform/android-sdk"
+          if [ -x "$SDK/tools/bin/sdkmanager" ] && [ -e "$SDK/build-tools/38.0.0rc2" ]; then
+            echo "SDK уже готов — быстрый путь"
+            ls "$SDK/platforms" | head -5 || true
+          else
+            echo "SDK не готов — двухпроходная подготовка"
+            rm -rf "$SDK"
+            buildozer android debug || echo "Ожидаемо: SDK скачан, buildozer упал на баге #2067"
+            SM="$SDK/tools/bin/sdkmanager"
+            if [ ! -x "$SM" ]; then
+              echo "sdkmanager не появился — второй прогон"
+              buildozer android debug || true
+              SM="$SDK/tools/bin/sdkmanager"
+            fi
+            mkdir -p "$SDK/licenses"
+            printf '8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n' > "$SDK/licenses/android-sdk-license"
+            if [ -x "$SM" ]; then
+              yes | "$SM" --sdk_root="$SDK" "platform-tools" "platforms;android-31" || true
+              if yes | "$SM" --sdk_root="$SDK" "build-tools;38.0.0-rc2"; then
+                SRC=38.0.0-rc2
+              else
+                yes | "$SM" --sdk_root="$SDK" "build-tools;37.0.0" && SRC=37.0.0
+              fi
+            else
+              echo "ВНИМАНИЕ: sdkmanager не найден"
+            fi
+            mkdir -p "$SDK/build-tools"
+            if [ -n "${SRC:-}" ] && [ -d "$SDK/build-tools/$SRC" ]; then
+              ln -sfn "$SDK/build-tools/$SRC" "$SDK/build-tools/38.0.0rc2"
+            fi
+            ls "$SDK/platforms" || true
+            ls "$SDK/build-tools" || true
           fi
-          echo "== Проверка =="
-          ls "$SDK/platforms" || true
-          ls "$SDK/build-tools" || true
+
+      - name: Reset stale kivy build (переход на 2.3.2)
+        run: |
+          if [ -f "$HOME/.buildozer/.kivy232_state_ok" ]; then
+            echo "kivy 2.3.2 уже собран — очистка не нужна"
+          else
+            echo "Очищаем старые сборки kivy и dists"
+            rm -rf "$HOME/.buildozer"/android/platform/build-*/build/other_builds/kivy*
+            rm -rf "$HOME"/.buildozer/android/platform/build-*/dists
+          fi
 
       - name: Prepare assets
         run: |
@@ -80,6 +113,9 @@ jobs:
       - name: Build APK
         run: |
           buildozer android debug > build.log 2>&1 || BUILD_FAILED=true
+          if [ -z "${BUILD_FAILED:-}" ]; then
+            touch "$HOME/.buildozer/.kivy232_state_ok"
+          fi
           echo "BUILD_FAILED=${BUILD_FAILED:-false}" >> $GITHUB_ENV
 
       - name: Upload build log
