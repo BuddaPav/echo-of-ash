@@ -871,7 +871,8 @@ class EchoApp(App):
         joy = getattr(self, "_joy", None)
         self.mini.step(dt, joy=joy.vector if joy else (0.0, 0.0))
         if self.mini.pending_cards:
-            self.show("run_cards", run=self.mini, offers=self.mini.offer_cards())
+            if self.screen != "run_cards":
+                self.show("run_cards", run=self.mini, offers=self.mini.offer_cards())
             return
         if self.mini.over:
             if self._run_clock:

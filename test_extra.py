@@ -45,6 +45,8 @@ run.step(1.0)  # первая волна на 0с? нет — _next_wave_at=0 �
 check("первая волна заспавнилась", run.wave == 1 and len(run.enemies) > 0)
 # гоняем 100 секунд с движением
 for _ in range(100):
+    if run.pending_cards:
+        run.pick_card(run.pending_cards[0])
     run.step(1.0, joy=(0.5, -0.2))
 check("волны идут по времени", run.wave >= 4, str(run.wave))
 check("герой жив или бой продолжается", not run.over or run.hero.hp > 0)
@@ -70,6 +72,7 @@ run3.step(1.0)
 check("после выбора карты бой продолжается", not run3.pending_cards)
 cards2 = run3.offer_cards()
 check("карты не повторяются", cards2[0][0] != cards[0][0])
+check("повторное предложение сохраняет тот же выбор", run3.offer_cards() == cards2)
 check("снапшот: поля для рендера", set(run3.snapshot().keys()) == {"hero", "enemies", "wave", "time", "kills", "cards", "over"})
 # навигация клавой/джойстиком меняет позицию
 run4 = mini_run.AshenRun(hero, rng=random.Random(4))
@@ -148,6 +151,21 @@ try:
 finally:
     _snd.track_path = _track_path
 check("звук: путь трека проверяется один раз", _track_calls == ["battle"])
+auto_cards = mini_run.AshenRun(Hero("Тест", "guardian", "gladiator"), rng=random.Random(6))
+auto_cards.step(0.1); auto_cards.time = 29.9; auto_cards.step(0.1)
+check("мини: карта предлагается на границе волны",
+      auto_cards.wave == 2 and auto_cards.pending_cards and len(auto_cards.offer_cards()) == 3)
+fractional = mini_run.AshenRun(Hero("Тест", "guardian", "gladiator"), rng=random.Random(7))
+fractional.hero.atk = 1; fractional._next_wave_at = 99
+target = mini_run.RunEnemy(0.01, 0.01, 5, 0, 0); fractional.enemies = [target]
+for _ in range(4): fractional.step(0.5)
+check("мини: дробный автоурон накапливается", target.hp == 4)
+_app3.mini = _app3.mini2
+_app3.show("mini_run", run=_app3.mini2)
+_app3.mini2.step(0.08); _app3.mini2.time = 29.92; _app3._run_tick(0.08)
+_offers = _app3._show_kw.get("offers")
+_app3._run_tick(0.08)
+check("UI: карты волн открываются один раз", _app3.screen == "run_cards" and _app3._show_kw.get("offers") == _offers)
 
 print()
 print(f"ИТОГ: {checks[0]} проверок, провалов: {checks[1]} — " + ("OK" if checks[1] == 0 else "FAIL"))
