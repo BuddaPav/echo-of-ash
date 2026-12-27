@@ -37,32 +37,39 @@ jobs:
           python -m pip install --upgrade pip wheel setuptools
           pip install buildozer cython==0.29.33
 
-      - name: Prepare SDK (two-pass, buildozer #2067 workaround)
+      - name: Prepare SDK (two-pass, buildozer #2067 + platform fix)
         run: |
           SDK=$HOME/.buildozer/android/platform/android-sdk
           rm -rf "$SDK"
           buildozer android debug || echo "Ожидаемо: SDK скачан, buildozer упал на баге #2067"
-          if [ ! -x "$SDK/tools/bin/sdkmanager" ]; then
+          SM="$SDK/tools/bin/sdkmanager"
+          if [ ! -x "$SM" ]; then
             echo "sdkmanager не появился — второй прогон"
             buildozer android debug || true
           fi
           SM="$SDK/tools/bin/sdkmanager"
-          SRC=""
+          mkdir -p "$SDK/licenses"
+          printf '8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n' > "$SDK/licenses/android-sdk-license"
+          echo "== Файлы лицензий записаны =="
           if [ -x "$SM" ]; then
+            yes | "$SM" --sdk_root="$SDK" "platform-tools" "platforms;android-31" || true
+            SRC=""
             if yes | "$SM" --sdk_root="$SDK" "build-tools;38.0.0-rc2"; then
               SRC=38.0.0-rc2
             else
               yes | "$SM" --sdk_root="$SDK" "build-tools;37.0.0" && SRC=37.0.0
             fi
+          else
+            echo "ВНИМАНИЕ: sdkmanager не найден — сборка может упасть"
           fi
           mkdir -p "$SDK/build-tools"
           if [ -n "$SRC" ] && [ -d "$SDK/build-tools/$SRC" ]; then
             ln -sfn "$SDK/build-tools/$SRC" "$SDK/build-tools/38.0.0rc2"
-            echo "Симлинк создан: 38.0.0rc2 -> $SRC"
-          else
-            echo "ВНИМАНИЕ: build-tools не установлены"
+            echo "Симлинк: 38.0.0rc2 -> $SRC"
           fi
-          ls -la "$SDK/build-tools/" || true
+          echo "== Проверка =="
+          ls "$SDK/platforms" || true
+          ls "$SDK/build-tools" || true
 
       - name: Prepare assets
         run: |
