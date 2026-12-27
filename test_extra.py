@@ -120,7 +120,9 @@ _app3.show("mini_run", run=_app3.mini2)
 check("мини: новый забег получает свежее поле", _app3._field_run is _app3.mini2 and _app3._field_w is not _w1)
 _app3.state = PlayerState("Т", "normal")
 _app3.show("hub")
-check("мини: кеш поля сброшен вне мини-игры", getattr(_app3, "_field_w", None) is None)
+check("мини: кеш поля сброшен вне мини-игры",
+      _app3._field_w is None and not _app3._field_enemy_w
+      and _app3._field_hero is None and not _app3._field_enemies and _app3._joy is None)
 
 print()
 print(f"ИТОГ: {checks[0]} проверок, провалов: {checks[1]} — " + ("OK" if checks[1] == 0 else "FAIL"))

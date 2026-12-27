@@ -156,6 +156,10 @@ class EchoApp(App):
             # поле минигейма живёт только пока виден экран мини-игры
             self._field_w = None
             self._field_run = None
+            self._field_enemy_w = []
+            self._field_hero = None
+            self._field_enemies = []
+            self._joy = None
         desc = ui_def.render(name, self.state, **kw)
         self.root_box.clear_widgets()
         els = list(desc.get("els", []))
