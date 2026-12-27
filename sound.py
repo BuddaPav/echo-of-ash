@@ -12,20 +12,10 @@ SR = 44100
 
 
 def _cache_dir():
-    """Каталог кэша WAV: на Android — приватная папка приложения (папка кода read-only)."""
-    try:
-        base = os.environ.get("ANDROID_PRIVATE") or os.environ.get("ANDROID_APP_PATH")
-        if base:
-            p2 = os.path.join(base, "files", "sound_cache")
-        else:
-            p2 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
-        os.makedirs(p2, exist_ok=True)
-        return p2
-    except OSError:
-        return None
+    from models import data_dir
+    return os.path.join(data_dir(), "cache")
 
-
-CACHE_DIR = _cache_dir() or os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
+CACHE_DIR = None
 
 # ---- базовая техника ----
 
@@ -160,6 +150,7 @@ def build_track(name, bars=8, bpm=100, seed=1):
 
 def track_path(name, cache_dir=CACHE_DIR):
     """Путь к WAV-файлу трека; генерирует при отсутствии."""
+    cache_dir = cache_dir or _cache_dir()
     os.makedirs(cache_dir, exist_ok=True)
     p = os.path.join(cache_dir, f"{name}.wav")
     if os.path.isfile(p):
@@ -180,6 +171,7 @@ def track_path(name, cache_dir=CACHE_DIR):
 
 # ---- SFX ----
 def sfx_path(kind, cache_dir=CACHE_DIR):
+    cache_dir = cache_dir or _cache_dir()
     os.makedirs(cache_dir, exist_ok=True)
     p = os.path.join(cache_dir, f"sfx_{kind}.wav")
     if os.path.isfile(p):

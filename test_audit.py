@@ -199,5 +199,8 @@ check("нет циклических импортов в ядре", ok)
 
 # ===== Вектор 3: данные не пишутся рядом с кодом на Android =====
 check("data_dir() уважает ANDROID_PRIVATE", models.data_dir() == _TEST_DIR)
+import kivy.utils as _ku, kivy.app as _ka; _old = _ku.platform, _ka.App._running
+_ku.platform, _ka.App._running = "android", type("A", (), {"user_data_dir": _TEST_DIR})()
+check("data_dir() использует user_data_dir App", models.data_dir() == _TEST_DIR); _ku.platform, _ka.App._running = _old
 
 print(f"ИТОГ: {total} проверок, провалов: {len(fails)} — {'OK' if not fails else 'FAIL'}")

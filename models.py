@@ -11,6 +11,15 @@ def data_dir():
     """Каталог записи данных: на Android — приватная папка приложения,
     иначе рядом с кодом. Путь к сейву вычисляется в момент вызова, не при импорте."""
     env = os.environ
+    try:
+        from kivy.utils import platform
+        if platform == "android":
+            from kivy.app import App
+            app = App.get_running_app()
+            if app is not None:
+                env = dict(env, ANDROID_PRIVATE=app.user_data_dir)
+    except ImportError:
+        pass
     if "ANDROID_PRIVATE" in env:  # python-for-android: приватная директория приложения
         d = env["ANDROID_PRIVATE"]
     elif "ANDROID_ARGUMENT" in env:  # запасной маркер Android
