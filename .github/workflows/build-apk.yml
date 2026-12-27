@@ -50,10 +50,6 @@ jobs:
           else
             sed -i '/^requirements = /a p4a.branch = develop' buildozer.spec
           fi
-          echo "== requirements после правки =="
-          grep -nE "^requirements" buildozer.spec || true
-          echo "== p4a.branch после правки =="
-          grep -nE "^p4a\.branch" buildozer.spec || true
           grep -q "kivy==2.3.2" buildozer.spec || { echo "ОШИБКА: kivy==2.3.2 не найден в buildozer.spec"; exit 1; }
           grep -qE "^p4a\.branch[[:space:]]*=[[:space:]]*develop" buildozer.spec || { echo "ОШИБКА: p4a.branch = develop не установлен"; exit 1; }
           echo "Патч spec применён корректно"
@@ -97,12 +93,35 @@ jobs:
       - name: Reset stale kivy build (переход на 2.3.2)
         run: |
           if [ -f "$HOME/.buildozer/.kivy232_state_ok" ]; then
-            echo "kivy 2.3.2 уже собран — очистка не нужна"
+            echo "Маркер успешной сборки есть — очистка не нужна"
+            exit 0
+          fi
+          KIVY_OK=1
+          KIVY_FOUND=0
+          for d in "$HOME/.buildozer"/android/platform/build-*/build/other_builds/kivy-sdl2/*/kivy; do
+            if [ -d "$d" ]; then
+              KIVY_FOUND=1
+              if [ -f "$d/kivy/_version.py" ] && grep -q "2.3.2" "$d/kivy/_version.py"; then
+                echo "kivy 2.3.2 уже собран"
+              else
+                KIVY_OK=0
+              fi
+            fi
+          done
+          if [ "$KIVY_FOUND" = 1 ] && [ "$KIVY_OK" = 1 ] && ls -d "$HOME"/.buildozer/android/platform/build-*/dists/echoofash >/dev/null 2>&1; then
+            echo "kivy 2.3.2 и dist на месте — очистка не нужна"
+            touch "$HOME/.buildozer/.kivy232_state_ok"
           else
             echo "Очищаем старые сборки kivy и dists"
             rm -rf "$HOME/.buildozer"/android/platform/build-*/build/other_builds/kivy*
             rm -rf "$HOME"/.buildozer/android/platform/build-*/dists
           fi
+
+      - name: Ensure main.py entry point
+        run: |
+          [ -f main_v5.py ] || { echo "ОШИБКА: main_v5.py не найден в корне репозитория"; exit 1; }
+          cp -f main_v5.py main.py
+          echo "main.py создан/обновлён из main_v5.py ($(wc -c < main.py) байт)"
 
       - name: Prepare assets
         run: |
@@ -131,10 +150,10 @@ jobs:
         run: |
           if [ "${BUILD_FAILED}" = "true" ]; then
             echo "=== СБОРКА УПАЛА ==="
-            echo "=== СТРОКИ С ОШИБКАМИ (последние 80) ==="
-            grep -iE "error|fatal" build.log | grep -viE "dependency|\.pxd" | tail -n 80 || echo "(строк с error/fatal не найдено)"
-            echo "=== ПОСЛЕДНИЕ 100 СТРОК ==="
-            tail -n 100 build.log
+            echo "=== СТРОКИ С ОШИБКАМИ (последние 80, отфильтрован шум) ==="
+            grep -iE "error|fatal|fail|abort" build.log | grep -viE "dependency|\.pxd|Lib/test|badsyntax|SyntaxError|Error compiling|'int' return type" | tail -n 80 || echo "(строк с ошибками не найдено)"
+            echo "=== ПОСЛЕДНИЕ 80 СТРОК ==="
+            tail -n 80 build.log
             echo "ИТОГ: сборка не удалась"
             exit 1
           else
