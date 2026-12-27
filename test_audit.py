@@ -84,6 +84,11 @@ check("save_version записывается", ps.to_dict().get("save_version") 
 # ===== Вектор 4: жизненный цикл =====
 app = boot_hero()
 app.dispatch("battle")
+panel, battle_log = app._battle_party, app._battle_log[0]
+app._battle_tick(combat.TICK)
+check("интервал боя и кеш панелей верны",
+      ui_kivy.Clock.events[-1][1] == combat.TICK
+      and app._battle_party is panel and app._battle_log[0] is battle_log)
 ok_pause = app.on_pause()
 check("on_pause возвращает True и сохраняет", ok_pause is True)
 check("после on_pause сейв на диске", os.path.isfile(sp))
