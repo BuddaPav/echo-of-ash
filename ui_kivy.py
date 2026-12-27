@@ -114,19 +114,20 @@ class EchoApp(App):
     def on_resume(self):
         # Clock продолжает с нормальным dt; звук не запускаем повторно — нет дублирования аудио.
         # Перерисовка активного экрана: после потери GL-контекста текстуры грузятся заново.
-        try:
-            if self.state and self.screen in ("battle", "mini_run", "run_cards"):
-                kw = getattr(self, "_show_kw", {}) or {}
-                if self.screen == "battle":
-                    kw = {"battle_state": self.bs}
-                elif self.screen in ("mini_run", "run_cards"):
-                    kw = {"run": self.mini}
-                    if self.screen == "run_cards" and self.mini is not None:
-                        kw["offers"] = self.mini.offer_cards()
-                self.show(self.screen, **kw)
-        except Exception:
-            pass
+        if self.screen:
+            kw = getattr(self, "_show_kw", {}) or {}
+            if self.screen == "battle":
+                kw = {"battle_state": self.bs}
+            elif self.screen in ("mini_run", "run_cards"):
+                kw = {"run": self.mini}
+                if self.screen == "run_cards" and self.mini is not None:
+                    kw["offers"] = self.mini.offer_cards()
+            self.show(self.screen, **kw)
         return True
+
+    def on_stop(self):
+        if self.state:
+            self.state.save()
 
     def build(self):
         Window.clearcolor = PAL["bg_dark"]

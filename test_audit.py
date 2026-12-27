@@ -84,6 +84,10 @@ check("on_pause возвращает True и сохраняет", ok_pause is Tr
 check("после on_pause сейв на диске", os.path.isfile(sp))
 ok_resume = app.on_resume()
 check("on_resume возвращает True", ok_resume is True)
+app.state.gold += 1; app.on_stop()
+check("on_stop сохраняет прогресс", PlayerState.load().gold == app.state.gold)
+app.state = None; app.show("title")
+check("on_resume безопасен при state=None", app.on_resume() and app.screen == "title")
 
 # ===== Вектор 2: краевые случаи боя =====
 rng = random.Random(9)
