@@ -114,6 +114,7 @@ class EchoApp(App):
         self.difficulty = "normal"
         self.name_seed = random.Random(1)
         self._cur_music = None
+        self._sound_paths = {}
 
     def on_pause(self):
         """Android-жизненный цикл: сворачивание/звонок → сейв + пауза тиков."""
@@ -284,7 +285,11 @@ class EchoApp(App):
         if not track or not SoundLoader:
             return
         try:
-            p = snd.track_path(track)
+            p = self._sound_paths.get(track)
+            if not p:
+                p = snd.track_path(track)
+                if p:
+                    self._sound_paths[track] = p
             if not p:
                 return
             s = SoundLoader.load(p)

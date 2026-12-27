@@ -140,6 +140,14 @@ check("мини: кеш поля сброшен вне мини-игры",
       _app3._field_w is None and not _app3._field_enemy_w
       and _app3._field_hero is None and not _app3._field_enemies and _app3._joy is None
       and _touch3.grabbed is None)
+import sound as _snd
+_track_path, _track_calls = _snd.track_path, []
+_snd.track_path = lambda name: _track_calls.append(name) or f"/tmp/{name}.wav"
+try:
+    _app3.show("battle"); _app3.show("battle")
+finally:
+    _snd.track_path = _track_path
+check("звук: путь трека проверяется один раз", _track_calls == ["battle"])
 
 print()
 print(f"ИТОГ: {checks[0]} проверок, провалов: {checks[1]} — " + ("OK" if checks[1] == 0 else "FAIL"))
