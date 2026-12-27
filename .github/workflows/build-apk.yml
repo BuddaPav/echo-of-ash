@@ -79,7 +79,18 @@ jobs:
 
       - name: Build APK
         run: |
-          buildozer android debug || (echo "Повтор: первый прогон мог упасть на лицензиях SDK" && sleep 5 && buildozer android debug)
+          set -o pipefail
+          buildozer android debug 2>&1 | tee build.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            echo "=== СБОРКА УПАЛА (код $rc) ==="
+            echo "=== ПОСЛЕДНИЕ 150 СТРОК ==="
+            tail -n 150 build.log || true
+            echo "=== СТРОКИ С ОШИБКАМИ (последние 60) ==="
+            grep -iE "error|fatal" build.log | grep -viE "dependency|\.pxd" | tail -n 60 || echo "(строк с error/fatal не найдено)"
+            exit 1
+          fi
+          echo "=== СБОРКА УСПЕШНА ==="
           ls -la bin || true
 
       - name: Upload APK artifact
