@@ -13,8 +13,8 @@ android.minapi = 24
 android.archs = arm64-v8a,armeabi-v7a
 android.allow_backup = True
 android.permissions = VIBRATE
-presplash.filename = %(source.dir)s/assets/presplash.png
-icon.filename = %(source.dir)s/assets/icon.png
+presplash.filename = %(source.dir)s/presplash.png
+icon.filename = %(source.dir)s/icon.png
 source.filename = main_v5.py
 source.exclude_patterns = test_*.py,fake_kivy.py
 
