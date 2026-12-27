@@ -114,15 +114,32 @@ _joy1 = _app3._joy
 _app3._run_tick(0.08)
 check("мини: поле кешируется между тиками", _app3._field_w is _w1)
 check("мини: джойстик сохраняется между тиками", _app3._joy is _joy1)
+class _Touch:
+    def __init__(self, pos): self.pos, self.grabbed = pos, None
+    def grab(self, widget): self.grabbed = widget
+    def ungrab(self, widget): self.grabbed = None
+_joy1.collide_point = lambda x, y: -50 <= x <= 50 and -50 <= y <= 50
+_joy1.center, _joy1.width = (0, 0), 100
+_touch1, _touch2 = _Touch((25, 0)), _Touch((0, 25))
+_joy1.on_touch_down(_touch1); _joy1.on_touch_down(_touch2)
+check("мини: второй палец не меняет активный вектор",
+      _touch1.grabbed is _joy1 and _touch2.grabbed is None and _joy1.vector == (0.5, 0.0))
+_touch1.pos = (100, 0); _joy1.on_touch_up(_touch1)
+check("мини: поднятие вне поля отпускает касание", _touch1.grabbed is None and _joy1.vector == (0.0, 0.0))
 check("мини: поле привязано к забегу", _app3._field_run is _app3.mini)
 _app3.mini2 = mini_run.AshenRun(Hero("Т", "ashborn", CLASSES[1][0], level=1))
 _app3.show("mini_run", run=_app3.mini2)
 check("мини: новый забег получает свежее поле", _app3._field_run is _app3.mini2 and _app3._field_w is not _w1)
 _app3.state = PlayerState("Т", "normal")
+_joy2 = _app3._joy
+_joy2.collide_point = lambda x, y: True
+_joy2.center, _joy2.width = (0, 0), 100
+_touch3 = _Touch((10, 0)); _joy2.on_touch_down(_touch3)
 _app3.show("hub")
 check("мини: кеш поля сброшен вне мини-игры",
       _app3._field_w is None and not _app3._field_enemy_w
-      and _app3._field_hero is None and not _app3._field_enemies and _app3._joy is None)
+      and _app3._field_hero is None and not _app3._field_enemies and _app3._joy is None
+      and _touch3.grabbed is None)
 
 print()
 print(f"ИТОГ: {checks[0]} проверок, провалов: {checks[1]} — " + ("OK" if checks[1] == 0 else "FAIL"))

@@ -58,20 +58,33 @@ class Joystick(Widget):
     def __init__(self, **kw):
         super().__init__(**kw)
         self.vector = (0.0, 0.0)
+        self._touch = None
 
     def on_touch_down(self, touch):
-        if self.collide_point(*touch.pos):
+        if self._touch is None and self.collide_point(*touch.pos):
+            self._touch = touch
+            touch.grab(self)
             self._update(touch)
+            return True
         return super().on_touch_down(touch)
 
     def on_touch_move(self, touch):
-        if self.collide_point(*touch.pos):
+        if touch is self._touch and self.collide_point(*touch.pos):
             self._update(touch)
+            return True
         return super().on_touch_move(touch)
 
     def on_touch_up(self, touch):
-        self.vector = (0.0, 0.0)
+        if touch is self._touch:
+            self.reset()
+            return True
         return super().on_touch_up(touch)
+
+    def reset(self):
+        if self._touch is not None:
+            self._touch.ungrab(self)
+        self._touch = None
+        self.vector = (0.0, 0.0)
 
     def _update(self, touch):
         cx, cy = self.center
@@ -154,6 +167,9 @@ class EchoApp(App):
         self._music_for(name)
         if name != "mini_run":
             # поле минигейма живёт только пока виден экран мини-игры
+            joy = getattr(self, "_joy", None)
+            if joy:
+                joy.reset()
             self._field_w = None
             self._field_run = None
             self._field_enemy_w = []
