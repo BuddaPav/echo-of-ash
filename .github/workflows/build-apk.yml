@@ -37,6 +37,17 @@ jobs:
           python -m pip install --upgrade pip wheel setuptools
           pip install buildozer cython==0.29.33
 
+      - name: Preinstall build-tools (buildozer #2067 workaround)
+        run: |
+          SDK=$HOME/.buildozer/android/platform/android-sdk
+          mkdir -p "$SDK"
+          SM="$(command -v sdkmanager || echo "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
+          yes | "$SM" --sdk_root="$SDK" "build-tools;38.0.0-rc2" || \
+            yes | "$SM" --sdk_root="$SDK" "build-tools;37.0.0"
+          if [ -d "$SDK/build-tools/38.0.0-rc2" ]; then SRC=38.0.0-rc2; else SRC=37.0.0; fi
+          ln -sfn "$SDK/build-tools/$SRC" "$SDK/build-tools/38.0.0rc2"
+          ls -la "$SDK/build-tools/"
+
       - name: Prepare assets
         run: |
           mkdir -p assets
