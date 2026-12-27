@@ -79,19 +79,32 @@ jobs:
 
       - name: Build APK
         run: |
-          set -o pipefail
-          buildozer android debug 2>&1 | tee build.log
-          rc=${PIPESTATUS[0]}
-          if [ "$rc" -ne 0 ]; then
-            echo "=== СБОРКА УПАЛА (код $rc) ==="
-            echo "=== ПОСЛЕДНИЕ 150 СТРОК ==="
-            tail -n 150 build.log || true
-            echo "=== СТРОКИ С ОШИБКАМИ (последние 60) ==="
-            grep -iE "error|fatal" build.log | grep -viE "dependency|\.pxd" | tail -n 60 || echo "(строк с error/fatal не найдено)"
+          buildozer android debug > build.log 2>&1 || BUILD_FAILED=true
+          echo "BUILD_FAILED=${BUILD_FAILED:-false}" >> $GITHUB_ENV
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: Diagnostics
+        if: always()
+        run: |
+          if [ "${BUILD_FAILED}" = "true" ]; then
+            echo "=== СБОРКА УПАЛА ==="
+            echo "=== СТРОКИ С ОШИБКАМИ (последние 80) ==="
+            grep -iE "error|fatal" build.log | grep -viE "dependency|\.pxd" | tail -n 80 || echo "(строк с error/fatal не найдено)"
+            echo "=== ПОСЛЕДНИЕ 100 СТРОК ==="
+            tail -n 100 build.log
+            echo "ИТОГ: сборка не удалась"
             exit 1
+          else
+            echo "=== СБОРКА УСПЕШНА ==="
+            ls -la bin || true
           fi
-          echo "=== СБОРКА УСПЕШНА ==="
-          ls -la bin || true
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
