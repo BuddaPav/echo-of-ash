@@ -179,6 +179,8 @@ tap(app, "start_mini")
 steps = 0
 while app.mini and steps < 3000:
     app._run_tick(0.08); steps += 1
+    if app.mini and app.mini.pending_cards:
+        app.mini.pick_card(app.mini.pending_cards[0])
 check("минигейм завершается без зависаний", app.mini is None)
 tap(app, "quit")
 check("quit с сохранением", True)
