@@ -63,6 +63,8 @@ check("мусор в сейве → дефолт", PlayerState.load() is not Non
 # невалидный UTF-8
 open(sp, "wb").write(b"\xff\xfe\x00broken")
 check("битый utf-8 в сейве → дефолт", PlayerState.load() is not None)
+os.remove(bp)
+check("битый сейв не предлагает продолжение", not PlayerState.has_save())
 # tmp-файл не остаётся после успешной записи
 ps.save()
 check("tmp-файл удалён после записи", not os.path.isfile(sp + ".tmp"))
@@ -75,15 +77,27 @@ ok = ps2.save()
 q2 = PlayerState.load()
 check("имя из эмодзи/пробелов переживает сейв", ok and q2 is not None)
 check("имя обрезается безопасно", len(h.name) == 100)  # в объекте допускается, сейв строкой
+check("hp_frac ограничен диапазоном", Hero.from_dict(dict(h.to_dict(), hp_frac=2)).hp_frac == 1.0)
+check("hp_frac NaN отклоняется", Hero.from_dict(dict(h.to_dict(), hp_frac=float("nan"))) is None)
+check("save_version записывается", ps.to_dict().get("save_version") == 1)
 
 # ===== Вектор 4: жизненный цикл =====
 app = boot_hero()
 app.dispatch("battle")
+panel, battle_log = app._battle_party, app._battle_log[0]
+app._battle_tick(combat.TICK)
+check("интервал боя и кеш панелей верны",
+      ui_kivy.Clock.events[-1][1] == combat.TICK
+      and app._battle_party is panel and app._battle_log[0] is battle_log)
 ok_pause = app.on_pause()
 check("on_pause возвращает True и сохраняет", ok_pause is True)
 check("после on_pause сейв на диске", os.path.isfile(sp))
 ok_resume = app.on_resume()
 check("on_resume возвращает True", ok_resume is True)
+app.state.gold += 1; app.on_stop()
+check("on_stop сохраняет прогресс", PlayerState.load().gold == app.state.gold)
+app.state = None; app.show("title")
+check("on_resume безопасен при state=None", app.on_resume() and app.screen == "title")
 
 # ===== Вектор 2: краевые случаи боя =====
 rng = random.Random(9)
@@ -199,5 +213,8 @@ check("нет циклических импортов в ядре", ok)
 
 # ===== Вектор 3: данные не пишутся рядом с кодом на Android =====
 check("data_dir() уважает ANDROID_PRIVATE", models.data_dir() == _TEST_DIR)
+import kivy.utils as _ku, kivy.app as _ka; _old = _ku.platform, _ka.App._running
+_ku.platform, _ka.App._running = "android", type("A", (), {"user_data_dir": _TEST_DIR})()
+check("data_dir() использует user_data_dir App", models.data_dir() == _TEST_DIR); _ku.platform, _ka.App._running = _old
 
 print(f"ИТОГ: {total} проверок, провалов: {len(fails)} — {'OK' if not fails else 'FAIL'}")

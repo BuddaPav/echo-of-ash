@@ -58,20 +58,33 @@ class Joystick(Widget):
     def __init__(self, **kw):
         super().__init__(**kw)
         self.vector = (0.0, 0.0)
+        self._touch = None
 
     def on_touch_down(self, touch):
-        if self.collide_point(*touch.pos):
+        if self._touch is None and self.collide_point(*touch.pos):
+            self._touch = touch
+            touch.grab(self)
             self._update(touch)
+            return True
         return super().on_touch_down(touch)
 
     def on_touch_move(self, touch):
-        if self.collide_point(*touch.pos):
+        if touch is self._touch and self.collide_point(*touch.pos):
             self._update(touch)
+            return True
         return super().on_touch_move(touch)
 
     def on_touch_up(self, touch):
-        self.vector = (0.0, 0.0)
+        if touch is self._touch:
+            self.reset()
+            return True
         return super().on_touch_up(touch)
+
+    def reset(self):
+        if self._touch is not None:
+            self._touch.ungrab(self)
+        self._touch = None
+        self.vector = (0.0, 0.0)
 
     def _update(self, touch):
         cx, cy = self.center
@@ -101,6 +114,7 @@ class EchoApp(App):
         self.difficulty = "normal"
         self.name_seed = random.Random(1)
         self._cur_music = None
+        self._sound_paths = {}
 
     def on_pause(self):
         """Android-жизненный цикл: сворачивание/звонок → сейв + пауза тиков."""
@@ -114,19 +128,20 @@ class EchoApp(App):
     def on_resume(self):
         # Clock продолжает с нормальным dt; звук не запускаем повторно — нет дублирования аудио.
         # Перерисовка активного экрана: после потери GL-контекста текстуры грузятся заново.
-        try:
-            if self.state and self.screen in ("battle", "mini_run", "run_cards"):
-                kw = getattr(self, "_show_kw", {}) or {}
-                if self.screen == "battle":
-                    kw = {"battle_state": self.bs}
-                elif self.screen in ("mini_run", "run_cards"):
-                    kw = {"run": self.mini}
-                    if self.screen == "run_cards" and self.mini is not None:
-                        kw["offers"] = self.mini.offer_cards()
-                self.show(self.screen, **kw)
-        except Exception:
-            pass
+        if self.screen:
+            kw = getattr(self, "_show_kw", {}) or {}
+            if self.screen == "battle":
+                kw = {"battle_state": self.bs}
+            elif self.screen in ("mini_run", "run_cards"):
+                kw = {"run": self.mini}
+                if self.screen == "run_cards" and self.mini is not None:
+                    kw["offers"] = self.mini.offer_cards()
+            self.show(self.screen, **kw)
         return True
+
+    def on_stop(self):
+        if self.state:
+            self.state.save()
 
     def build(self):
         Window.clearcolor = PAL["bg_dark"]
@@ -153,8 +168,17 @@ class EchoApp(App):
         self._music_for(name)
         if name != "mini_run":
             # поле минигейма живёт только пока виден экран мини-игры
+            joy = getattr(self, "_joy", None)
+            if joy:
+                joy.reset()
             self._field_w = None
             self._field_run = None
+            self._field_enemy_w = []
+            self._field_hero = None
+            self._field_enemies = []
+            self._joy = None
+        if name != "battle":
+            self._battle_party = self._battle_log = None
         desc = ui_def.render(name, self.state, **kw)
         self.root_box.clear_widgets()
         els = list(desc.get("els", []))
@@ -261,7 +285,11 @@ class EchoApp(App):
         if not track or not SoundLoader:
             return
         try:
-            p = snd.track_path(track)
+            p = self._sound_paths.get(track)
+            if not p:
+                p = snd.track_path(track)
+                if p:
+                    self._sound_paths[track] = p
             if not p:
                 return
             s = SoundLoader.load(p)
@@ -308,6 +336,16 @@ class EchoApp(App):
     # ---------- рендер элементов ----------
     def render_el(self, el, kw):
         if isinstance(el, list):
+            if self.screen == "battle" and el and el[0].get("t") == "hero_row":
+                panel = self._battle_party
+                if panel is not None and len(panel.children) == len(el):
+                    for item, row in zip(el, reversed(panel.children)): self._row(item, row)
+                    return panel
+                panel = BoxLayout(orientation="horizontal", size_hint=(1, None), height=56, spacing=6)
+                for item in el:
+                    panel.add_widget(self._row(item))
+                self._battle_party = panel
+                return panel
             # строка из нескольких кнопок (зелья и т.п.)
             box = BoxLayout(orientation="horizontal", size_hint=(1, None), height=56, spacing=6)
             for sub in el:
@@ -336,11 +374,18 @@ class EchoApp(App):
         if t in ("choice_row", "hero_row", "enemy_row"):
             return self._row(el)
         if t == "log_view":
+            lines = el.get("lines", [])
+            if self.screen == "battle" and self._battle_log and len(self._battle_log[1].children) == len(lines):
+                for label, line in zip(reversed(self._battle_log[1].children), lines):
+                    label.text = line
+                return self._battle_log[0]
             sc = ScrollView(size_hint=(1, 0.25))
             box = BoxLayout(orientation="vertical", size_hint_y=None, height=200)
-            for line in el.get("lines", []):
+            for line in lines:
                 box.add_widget(Label(text=line, font_size=13, color=PAL["dim"], size_hint_y=None, height=22))
             sc.add_widget(box)
+            if self.screen == "battle":
+                self._battle_log = (sc, box)
             return sc
         if t == "skill_button":
             return self._skill_button(el)
@@ -500,7 +545,7 @@ class EchoApp(App):
         b.bind(on_press=lambda *a: self.dispatch(el.get("action"), el.get("id")))
         return b
 
-    def _row(self, el):
+    def _row(self, el, reuse=None):
         t = el.get("t")
         text = str(el.get("text", "?"))
         sprite = None
@@ -541,6 +586,11 @@ class EchoApp(App):
             elif seen[1] <= 2:
                 anim_state = anim.get("state") or "idle"
             el["anim_state"] = anim_state
+        if reuse is not None:
+            for child in reuse.children:
+                if isinstance(child, Button):
+                    child.text = text
+            return reuse
         if sprite:
             box = BoxLayout(orientation="horizontal", size_hint=(1, None), height=56, spacing=8)
             im = Image(source=sprite, size_hint=(None, None), size=(56, 52), fit_mode="contain")
@@ -767,7 +817,7 @@ class EchoApp(App):
         self.show("battle", battle_state=self.bs)
         if self._clock:
             self._clock.cancel()
-        self._clock = Clock.schedule_interval(self._battle_tick, 0.5)
+        self._clock = Clock.schedule_interval(self._battle_tick, combat.TICK)
 
     def _battle_tick(self, dt):
         if not self.bs:
@@ -821,7 +871,8 @@ class EchoApp(App):
         joy = getattr(self, "_joy", None)
         self.mini.step(dt, joy=joy.vector if joy else (0.0, 0.0))
         if self.mini.pending_cards:
-            self.show("run_cards", run=self.mini, offers=self.mini.offer_cards())
+            if self.screen != "run_cards":
+                self.show("run_cards", run=self.mini, offers=self.mini.offer_cards())
             return
         if self.mini.over:
             if self._run_clock:

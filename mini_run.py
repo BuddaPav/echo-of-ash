@@ -86,6 +86,7 @@ class AshenRun:
         self.over = False
         self.shard_drops = 0
         self._next_wave_at = 0.0
+        self._attack_damage_remainder = 0.0
 
     # ---------- волны ----------
     def spawn_wave(self):
@@ -117,6 +118,9 @@ class AshenRun:
             h = self.hero
             if "life" in getattr(self, "taken", []):
                 h.hp = min(h.max_hp, h.hp + int(h.max_hp * 0.15))
+            if self.wave > 1:
+                self.offer_cards()
+                return
         h = self.hero
         jx, jy = joy
         mag = (jx * jx + jy * jy) ** 0.5
@@ -128,7 +132,9 @@ class AshenRun:
         tgt = min((e for e in self.enemies if e.alive),
                   key=lambda e: (e.x - h.x) ** 2 + (e.y - h.y) ** 2, default=None)
         if tgt is not None:
-            dmg = int(h.atk * 0.5 * h.mods["dmg"] * dt)
+            raw_dmg = h.atk * 0.5 * h.mods["dmg"] * dt + self._attack_damage_remainder
+            dmg = int(raw_dmg)
+            self._attack_damage_remainder = raw_dmg - dmg
             self._hit(tgt, dmg, splash=h.mods["area"])
         # враги идут к герою
         for e in self.enemies:
@@ -187,6 +193,9 @@ class AshenRun:
 
     def offer_cards(self):
         """Выбор 1 из 3 карт после каждой волны (или по завершении забега)."""
+        if self.pending_cards:
+            by_id = {c[0]: c for c in CARDS}
+            return [(by_id[i][0], by_id[i][1], by_id[i][2]) for i in self.pending_cards]
         pool = [c for c in CARDS if c[0] not in getattr(self, "taken", [])]
         n = min(PICKS_OFFER, len(pool))
         cards = self.rng.sample(pool, n)
